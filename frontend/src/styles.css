@@ -80,3 +80,7 @@ th { color: var(--muted); font-weight: 500; }
 .ok { color: var(--ok); }
 .bad { color: var(--bad); }
 .err { color: var(--bad); margin-top: 8px; font-size: 12px; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.row-change { background: rgba(240, 163, 106, 0.12); }
+.row-bad { background: rgba(224, 122, 106, 0.12); }
+.redlist { margin: 8px 0 0; padding-left: 18px; font-size: 12px; line-height: 1.7; }

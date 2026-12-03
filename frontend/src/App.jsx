@@ -12,6 +12,8 @@ import Trail from "./pages/Trail";
 import Half from "./pages/Half";
 import Verify from "./pages/Verify";
 import Force from "./pages/Force";
+import Doctrine from "./pages/Doctrine";
+import Reconcile from "./pages/Reconcile";
 
 const links = [
   ["/", "探温"],
@@ -25,7 +27,9 @@ const links = [
   ["/trail", "烫迹"],
   ["/half", "半烫"],
   ["/verify", "烫核"],
-  ["/force", "急冷"]
+  ["/force", "急冷"],
+  ["/doctrine", "听法"],
+  ["/reconcile", "对拍"]
 ];
 
 export default function App() {
@@ -35,7 +39,7 @@ export default function App() {
         <div className="brand-mark">烫</div>
         <div>
           <div className="brand-name">烫限匣</div>
-          <div className="brand-sub">芯片发烫就降档限写，凉了再恢复。探温、档位、许写回执和热预算必须对得上。</div>
+          <div className="brand-sub">芯片发烫就降档限写，凉了再恢复。档位、烫迹、许写、预算、烫核、探温同窗对拍，听法一次只听一种。</div>
         </div>
       </header>
       <nav className="topnav">
@@ -47,18 +51,20 @@ export default function App() {
       </nav>
       <main className="stage">
         <Routes>
-            <Route path="/" element={<Probe />} />
-            <Route path="/tier" element={<Tier />} />
-            <Route path="/admit" element={<Admit />} />
-            <Route path="/load" element={<Load />} />
-            <Route path="/cool" element={<Cool />} />
-            <Route path="/budget" element={<Budget />} />
-            <Route path="/board" element={<Board />} />
-            <Route path="/rules" element={<Rules />} />
-            <Route path="/trail" element={<Trail />} />
-            <Route path="/half" element={<Half />} />
-            <Route path="/verify" element={<Verify />} />
-            <Route path="/force" element={<Force />} />
+          <Route path="/" element={<Probe />} />
+          <Route path="/tier" element={<Tier />} />
+          <Route path="/admit" element={<Admit />} />
+          <Route path="/load" element={<Load />} />
+          <Route path="/cool" element={<Cool />} />
+          <Route path="/budget" element={<Budget />} />
+          <Route path="/board" element={<Board />} />
+          <Route path="/rules" element={<Rules />} />
+          <Route path="/trail" element={<Trail />} />
+          <Route path="/half" element={<Half />} />
+          <Route path="/verify" element={<Verify />} />
+          <Route path="/force" element={<Force />} />
+          <Route path="/doctrine" element={<Doctrine />} />
+          <Route path="/reconcile" element={<Reconcile />} />
         </Routes>
       </main>
     </div>

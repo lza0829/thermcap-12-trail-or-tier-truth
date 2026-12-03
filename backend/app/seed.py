@@ -1,6 +1,6 @@
 from __future__ import annotations
 from app.db import db, init_schema
-from app.services.common import now
+from app.services.common import now, DEFAULT_DOCTRINE
 from app.services.thermal import refresh_verify
 
 
@@ -10,6 +10,10 @@ def seed_if_empty() -> None:
         n = conn.execute("SELECT COUNT(*) AS c FROM boards").fetchone()["c"]
         if n:
             return
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('doctrine', ?)",
+            (DEFAULT_DOCTRINE,),
+        )
         conn.execute("INSERT INTO boards(id, name, active) VALUES (1, '主芯', '是')")
         conn.execute("INSERT INTO boards(id, name, active) VALUES (2, '副芯', '否')")
         ts = now()

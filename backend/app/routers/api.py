@@ -2,8 +2,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.db import db
-from app.services.common import now, row_dict
+from app.services.common import now, row_dict, DOCTRINES, FIXTURE_BAGS
 from app.services import thermal as th
+from app.services import fixtures as fx
 
 router = APIRouter()
 
@@ -45,6 +46,26 @@ class InflightFinishIn(BaseModel):
     success: bool = True
 
 
+class DoctrineIn(BaseModel):
+    doctrine: str
+
+
+class BagIn(BaseModel):
+    bag: str
+
+
+class HalfChangeIn(BaseModel):
+    target_tier: str
+
+
+class HalfFinishIn(BaseModel):
+    id: int
+
+
+class BackfillIn(BaseModel):
+    audit_id: int
+
+
 @router.get("/探温")
 def list_probes():
     with db() as conn:
@@ -59,7 +80,11 @@ def list_probes():
 def get_tier():
     with db() as conn:
         bid = th.active_board_id(conn)
-        return {"板芯": bid, "档位": th.get_tier(conn, bid)}
+        return {
+            "板芯": bid,
+            "档位": th.get_tier(conn, bid),
+            "改档": th.change_status(conn, bid),
+        }
 
 
 @router.post("/档位/手动")
@@ -69,9 +94,122 @@ def set_tier_manual(body: TierIn):
         rules = th.get_rules(conn)
         if rules and rules["frozen"] == "是":
             raise HTTPException(400, "温规已冻结，拒手动改档")
-        th.set_tier(conn, bid, body.tier, "手动")
+        try:
+            th.set_tier(conn, bid, body.tier, "手动")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         th.refresh_verify(conn, bid)
-        return {"板芯": bid, "档位": body.tier}
+        return {"板芯": bid, "档位": body.tier, "改档": th.change_status(conn, bid)}
+
+
+# ---------- 听法（全局唯一，一次只听一种） ----------
+
+@router.get("/听法")
+def get_doctrine():
+    with db() as conn:
+        return {"听法": th.get_doctrine(conn), "可选": list(DOCTRINES)}
+
+
+@router.post("/听法")
+def set_doctrine(body: DoctrineIn):
+    with db() as conn:
+        try:
+            doctrine = th.set_doctrine(conn, body.doctrine)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        bid = th.active_board_id(conn)
+        th.refresh_verify(conn, bid)
+        return {"听法": doctrine, "改档": th.change_status(conn, bid)}
+
+
+# ---------- 缺行制造 / 补行 / 审计 ----------
+
+@router.post("/缺行/制造")
+def make_missing():
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        try:
+            out = th.manufacture_missing(conn, bid)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        th.refresh_verify(conn, bid)
+        out["改档"] = th.change_status(conn, bid)
+        return out
+
+
+@router.post("/缺行/补行")
+def patch_missing(body: BackfillIn):
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        try:
+            out = th.backfill_missing(conn, bid, body.audit_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        th.refresh_verify(conn, bid)
+        out["改档"] = th.change_status(conn, bid)
+        return out
+
+
+@router.get("/缺行/审计")
+def list_audits():
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        return {"板芯": bid, "审计": th.list_missing_audits(conn, bid)}
+
+
+# ---------- 夹具袋 ----------
+
+@router.get("/夹具")
+def get_fixture():
+    with db() as conn:
+        return {"夹具": fx.current_bag(conn), "可选": list(FIXTURE_BAGS)}
+
+
+@router.post("/夹具/载入")
+def load_fixture(body: BagIn):
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        try:
+            out = fx.load_bag(conn, bid, body.bag)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return out
+
+
+# ---------- 半截改档（失败必须档名与烫迹同回） ----------
+
+@router.get("/半截")
+def list_half_changes():
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        rows = conn.execute(
+            "SELECT * FROM half_change WHERE board_id=? ORDER BY id DESC", (bid,)
+        ).fetchall()
+        return {"板芯": bid, "半截": [row_dict(r) for r in rows]}
+
+
+@router.post("/半截/开始")
+def half_change_start(body: HalfChangeIn):
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        try:
+            out = th.begin_half_change(conn, bid, body.target_tier)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return out
+
+
+@router.post("/半截/失败")
+def half_change_fail(body: HalfFinishIn):
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        try:
+            out = th.fail_half_change(conn, bid, body.id)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        th.refresh_verify(conn, bid)
+        out["改档"] = th.change_status(conn, bid)
+        return out
 
 
 @router.get("/许写")
@@ -91,36 +229,56 @@ def list_writes():
 def do_write(body: WriteIn):
     with db() as conn:
         bid = th.active_board_id(conn)
-        tier = th.get_tier(conn, bid)
+        status = th.change_status(conn, bid)
+        effective = status["有效档"]
         left, _cap = th.get_budget(conn, bid)
         rules = th.get_rules(conn)
-        cost = int(rules["write_cost"]) if rules else 5
+        base_cost = int(rules["write_cost"]) if rules else 5
         result = "成功"
-        if tier == "停写":
+        cost = 0
+        if effective == "停写":
             result = "失败:停写档"
-        elif tier == "只读":
+        elif effective == "只读":
             result = "失败:只读档拒写"
-        elif left < cost:
-            result = "失败:预算不足"
         else:
-            left2 = left - cost
-            conn.execute(
-                "UPDATE budget SET points_left=? WHERE board_id=?", (left2, bid)
-            )
-            conn.execute(
-                "INSERT INTO store_kv(board_id, key, value) VALUES (?,?,?) "
-                "ON CONFLICT(board_id, key) DO UPDATE SET value=excluded.value",
-                (bid, "样本", body.payload),
-            )
-            left = left2
+            cost = th.write_cost_for(effective, base_cost)
+            if left < cost:
+                result = f"失败:预算不足(需{cost}点)"
+            else:
+                left2 = left - cost
+                conn.execute(
+                    "UPDATE budget SET points_left=? WHERE board_id=?", (left2, bid)
+                )
+                conn.execute(
+                    "INSERT INTO store_kv(board_id, key, value) VALUES (?,?,?) "
+                    "ON CONFLICT(board_id, key) DO UPDATE SET value=excluded.value",
+                    (bid, "样本", body.payload),
+                )
+                left = left2
         conn.execute(
-            "INSERT INTO write_log(board_id, payload, result, tier_seen, budget_after, at) "
-            "VALUES (?,?,?,?,?,?)",
-            (bid, body.payload, result, tier, left if result.startswith("成功") else left, now()),
+            "INSERT INTO write_log(board_id, payload, result, tier_seen, effective_tier, "
+            "doctrine, cost_points, change_done, budget_after, at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                bid, body.payload, result, status["档名"], effective,
+                status["听法"], cost, status["改档完成"], left, now(),
+            ),
         )
         th.add_event(conn, bid, "许写", f"{result}|{body.payload}")
         th.refresh_verify(conn, bid)
-        return {"结果": result, "档位": tier, "预算余": left}
+        view = th.admission_view(conn, bid)
+        return {
+            "结果": result,
+            "档位": status["档名"],
+            "有效档": effective,
+            "听法": status["听法"],
+            "改档完成": status["改档完成"],
+            "差异态": status["差异态"],
+            "扣点": cost,
+            "预算余": left,
+            "对拍结论": view["对拍结论"],
+            "红灯": view["红灯"],
+        }
 
 
 @router.get("/负载")
@@ -276,10 +434,12 @@ def set_rules(body: RulesIn):
 def list_events():
     with db() as conn:
         bid = th.active_board_id(conn)
-        rows = conn.execute(
-            "SELECT * FROM events WHERE board_id=? ORDER BY id DESC LIMIT 50", (bid,)
-        ).fetchall()
-        return {"板芯": bid, "事件": [row_dict(r) for r in rows]}
+        rows = th.list_events(conn, bid, limit=50)
+        return {
+            "板芯": bid,
+            "事件": [row_dict(r) for r in rows],
+            "行数": th.count_events(conn, bid),
+        }
 
 
 @router.get("/半烫")
@@ -323,36 +483,38 @@ def inflight_finish(body: InflightFinishIn):
             raise HTTPException(404, "半烫行不存在")
         if row["state"] != "在途":
             raise HTTPException(400, "非在途")
-        tier_now = th.get_tier(conn, bid)
+        # 收口按“听法后的有效档”，不直接按档名原文
+        tier_now = th.effective_tier(conn, bid)
         if body.success:
-            # complete under current tier rules via write path semantics
             left, _ = th.get_budget(conn, bid)
             rules = th.get_rules(conn)
-            cost = int(rules["write_cost"])
+            base_cost = int(rules["write_cost"])
             if tier_now in ("只读", "停写"):
                 state = "失败收口"
-                detail = f"现档{tier_now}"
-            elif left < cost:
-                state = "失败收口"
-                detail = "预算不足"
+                detail = f"有效档{tier_now}拒写"
             else:
-                conn.execute(
-                    "UPDATE budget SET points_left=? WHERE board_id=?", (left - cost, bid)
-                )
-                conn.execute(
-                    "INSERT INTO store_kv(board_id, key, value) VALUES (?,?,?) "
-                    "ON CONFLICT(board_id, key) DO UPDATE SET value=excluded.value",
-                    (bid, "样本", row["payload"]),
-                )
-                state = "成功收口"
-                detail = f"起档{row['tier_at_start']}|现档{tier_now}"
+                cost = th.write_cost_for(tier_now, base_cost)
+                if left < cost:
+                    state = "失败收口"
+                    detail = f"预算不足(需{cost}点)"
+                else:
+                    conn.execute(
+                        "UPDATE budget SET points_left=? WHERE board_id=?", (left - cost, bid)
+                    )
+                    conn.execute(
+                        "INSERT INTO store_kv(board_id, key, value) VALUES (?,?,?) "
+                        "ON CONFLICT(board_id, key) DO UPDATE SET value=excluded.value",
+                        (bid, "样本", row["payload"]),
+                    )
+                    state = "成功收口"
+                    detail = f"起档{row['tier_at_start']}|有效档{tier_now}|扣{cost}"
         else:
             state = "回退"
             detail = "主动失败"
         conn.execute("UPDATE inflight SET state=? WHERE id=?", (state, body.id))
         th.add_event(conn, bid, "半烫收口", f"{state}|{detail}")
         th.refresh_verify(conn, bid)
-        return {"状态": state, "说明": detail, "现档": tier_now}
+        return {"状态": state, "说明": detail, "有效档": tier_now}
 
 
 @router.get("/烫核")
@@ -369,7 +531,17 @@ def get_verify():
             "档位": th.get_tier(conn, bid),
             "最高": th.max_probe_c(conn, bid),
             "预算": th.get_budget(conn, bid),
+            "对拍": th.admission_view(conn, bid),
         }
+
+
+@router.get("/对拍")
+def reconcile():
+    """同窗六读对拍：档位、烫迹、许写、预算、烫核、探温 + 红灯清单。"""
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        th.refresh_verify(conn, bid)
+        return th.admission_view(conn, bid)
 
 
 @router.get("/急冷")

@@ -11,7 +11,7 @@ export default function Probe() {
   return (
     <div>
       <h1>探温</h1>
-      <p className="lead">看各探头当前温度。过阈要不要改档，是后面档位页的事。</p>
+      <p className="lead">看各探头当前温度。最高温只作现场旁读，不进听法格；禁止用过阈当下直接升档顶替改档完成判定。</p>
       {err && <div className="err">{err}</div>}
       <div className="grid">
         <div className="card">

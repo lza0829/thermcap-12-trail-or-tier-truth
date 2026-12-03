@@ -21,7 +21,7 @@ export default function Budget() {
   return (
     <div>
       <h1>预算</h1>
-      <p className="lead">热预算点数。档位允许写但点数不够时，许写仍应失败。</p>
+      <p className="lead">热预算点数。预算页余量只对写扣点（全速1×、降频2×），不参与温规升/降档，也不决定改档完成。</p>
       {err && <div className="err">{err}</div>}
       <div className="card">
         <h2>余量 / 上限</h2>
